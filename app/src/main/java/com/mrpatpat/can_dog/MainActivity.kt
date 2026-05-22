@@ -1,5 +1,8 @@
 package com.mrpatpat.can_dog
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -49,7 +52,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.mrpatpat.can_dog.ui.theme.CandogTheme
 import kotlin.math.max
-import kotlin.math.min
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -101,13 +103,14 @@ fun SnifferScreen(
     var listFilterText by remember { mutableStateOf("") }
     var scopeIdText by remember { mutableStateOf("") }
     var scopeMatchBytes by remember { mutableStateOf(List(8) { "" }) }
-    var scopeValueOffsetText by remember { mutableStateOf("") }
-    var scopeValueLengthText by remember { mutableStateOf("") }
+    var scopeValueOffsetText by remember { mutableStateOf("0") }
+    var scopeValueLengthText by remember { mutableStateOf("8") }
     var scopeSigned by remember { mutableStateOf(false) }
     var scopeLittleEndian by remember { mutableStateOf(false) }
     var scopeScaleText by remember { mutableStateOf("1") }
     var scopeValueOffsetAddText by remember { mutableStateOf("0") }
-    var scopeCommentText by remember { mutableStateOf("") }
+    var scopeAiIdeaText by remember { mutableStateOf("") }
+    var scopeAiStatusText by remember { mutableStateOf("") }
     val selectedFilter = CanIdFilter.fromText(listFilterText)
     val filteredFrames = selectedFilter?.let { filter ->
         controller.frames.filter(filter::matches)
@@ -136,6 +139,9 @@ fun SnifferScreen(
             )
             FrameViewMode.Scope -> ScopeView(
                 frames = controller.frames,
+                aggregateFrames = controller.aggregateFrames,
+                selectedBitrateLabel = controller.selectedBitrate.label,
+                listFilterText = listFilterText,
                 onEmailScope = controller::shareScopeSettingsByEmail,
                 scopeIdText = scopeIdText,
                 onScopeIdTextChange = { scopeIdText = it },
@@ -157,8 +163,20 @@ fun SnifferScreen(
                 onScaleTextChange = { scopeScaleText = it },
                 valueOffsetAddText = scopeValueOffsetAddText,
                 onValueOffsetAddTextChange = { scopeValueOffsetAddText = it },
-                commentText = scopeCommentText,
-                onCommentTextChange = { scopeCommentText = it },
+                aiIdeaText = scopeAiIdeaText,
+                onAiIdeaTextChange = { scopeAiIdeaText = it },
+                aiStatusText = scopeAiStatusText,
+                onAiStatusTextChange = { scopeAiStatusText = it },
+                onApplyAiSuggestion = { suggestion ->
+                    scopeIdText = suggestion.canIdText
+                    scopeMatchBytes = suggestion.matchBytes
+                    scopeValueOffsetText = suggestion.valueOffsetText
+                    scopeValueLengthText = suggestion.valueLengthText
+                    scopeSigned = suggestion.signed
+                    scopeLittleEndian = suggestion.littleEndian
+                    scopeScaleText = suggestion.scaleText
+                    scopeValueOffsetAddText = suggestion.addText
+                },
                 modifier = Modifier.weight(1f),
             )
         }
@@ -171,11 +189,15 @@ private data class CanIdFilter(
     val isRemote: Boolean,
 ) {
     fun matches(frame: CanFrame): Boolean =
+        id < 0 ||
         frame.id == id &&
             frame.isExtended == isExtended &&
             frame.isRemote == isRemote
 
     companion object {
+        fun fromTextOrAll(text: String): CanIdFilter =
+            fromText(text) ?: CanIdFilter(id = -1, isExtended = false, isRemote = false)
+
         fun fromText(text: String): CanIdFilter? {
             val trimmed = text.trim()
             if (trimmed.isEmpty()) return null
@@ -240,6 +262,9 @@ private fun CanIdFilterField(
 @Composable
 private fun ScopeView(
     frames: List<CanFrame>,
+    aggregateFrames: List<AggregateCanFrame>,
+    selectedBitrateLabel: String,
+    listFilterText: String,
     onEmailScope: (String) -> Unit,
     scopeIdText: String,
     onScopeIdTextChange: (String) -> Unit,
@@ -257,12 +282,27 @@ private fun ScopeView(
     onScaleTextChange: (String) -> Unit,
     valueOffsetAddText: String,
     onValueOffsetAddTextChange: (String) -> Unit,
-    commentText: String,
-    onCommentTextChange: (String) -> Unit,
+    aiIdeaText: String,
+    onAiIdeaTextChange: (String) -> Unit,
+    aiStatusText: String,
+    onAiStatusTextChange: (String) -> Unit,
+    onApplyAiSuggestion: (AiScopeSuggestion) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    val currentAiScopeSettings = AiScopeSettings(
+        canIdText = scopeIdText,
+        matchBytes = matchBytes,
+        valueOffsetText = valueOffsetText,
+        valueLengthText = valueLengthText,
+        signed = signed,
+        littleEndian = littleEndian,
+        scaleText = scaleText,
+        addText = valueOffsetAddText,
+    )
     val config = ScopeConfig.from(
-        filter = CanIdFilter.fromText(scopeIdText),
+        filter = CanIdFilter.fromTextOrAll(scopeIdText),
         matchBytes = matchBytes,
         valueOffsetText = valueOffsetText,
         valueLengthText = valueLengthText,
@@ -300,29 +340,25 @@ private fun ScopeView(
                 onValueChange = onValueOffsetTextChange,
                 label = { Text("Offset") },
                 singleLine = true,
-                modifier = Modifier.weight(0.8f),
+                modifier = Modifier.weight(0.75f),
             )
             OutlinedTextField(
                 value = valueLengthText,
                 onValueChange = onValueLengthTextChange,
                 label = { Text("Len") },
                 singleLine = true,
-                modifier = Modifier.weight(0.7f),
+                modifier = Modifier.weight(0.65f),
             )
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ToggleButton(
                 text = if (signed) "Signed" else "Unsigned",
                 onClick = { onSignedChange(!signed) },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1.1f),
             )
             ToggleButton(
                 text = if (littleEndian) "Little endian" else "Big endian",
                 onClick = { onLittleEndianChange(!littleEndian) },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1.2f),
             )
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(
                 value = scaleText,
                 onValueChange = onScaleTextChange,
@@ -339,14 +375,62 @@ private fun ScopeView(
             )
         }
         OutlinedTextField(
-            value = commentText,
-            onValueChange = onCommentTextChange,
-            label = { Text("Comment") },
-            placeholder = { Text("What this signal appears to be") },
+            value = aiIdeaText,
+            onValueChange = onAiIdeaTextChange,
+            label = { Text("AI idea") },
+            placeholder = { Text("e.g. suspect RPM, pedal pressed, expected 2000-5000") },
             minLines = 2,
-            maxLines = 3,
+            maxLines = 4,
             modifier = Modifier.fillMaxWidth(),
         )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = {
+                    val prompt = buildAiScopePrompt(
+                        userIdea = aiIdeaText,
+                        listFilterText = listFilterText,
+                        selectedBitrateLabel = selectedBitrateLabel,
+                        currentScope = currentAiScopeSettings,
+                        aggregateFrames = aggregateFrames,
+                        frames = frames,
+                    )
+                    clipboard.setPrimaryClip(ClipData.newPlainText("can-dog AI prompt", prompt))
+                    onAiStatusTextChange("AI prompt copied")
+                },
+                modifier = Modifier.weight(1f),
+            ) {
+                Text("Copy AI prompt")
+            }
+            OutlinedButton(
+                onClick = {
+                    val clipText = clipboard.primaryClip
+                        ?.takeIf { it.itemCount > 0 }
+                        ?.getItemAt(0)
+                        ?.coerceToText(context)
+                        ?.toString()
+                        .orEmpty()
+                    val result = parseAiScopeSuggestion(clipText)
+                    val suggestion = result.suggestion
+                    if (suggestion == null) {
+                        onAiStatusTextChange(result.error ?: "Invalid AI result")
+                    } else {
+                        onApplyAiSuggestion(suggestion)
+                        val confidence = suggestion.confidence?.let { " (${(it * 100).toInt()}%)" }.orEmpty()
+                        onAiStatusTextChange("Applied ${suggestion.label ?: "AI scope"}$confidence")
+                    }
+                },
+                modifier = Modifier.weight(1f),
+            ) {
+                Text("Apply AI result")
+            }
+        }
+        if (aiStatusText.isNotBlank()) {
+            Text(
+                text = aiStatusText,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         OutlinedButton(
             onClick = {
                 val text = buildScopeEmailText(
@@ -358,7 +442,6 @@ private fun ScopeView(
                     littleEndian = littleEndian,
                     scaleText = scaleText,
                     valueOffsetAddText = valueOffsetAddText,
-                    commentText = commentText,
                     latest = latest,
                 )
                 onEmailScope(text)
@@ -946,6 +1029,7 @@ private data class ScopeSample(
 private fun scopeStatusText(config: ScopeConfig?, sampleCount: Int): String =
     when {
         config == null -> "Select an ID and valid decode settings"
+        sampleCount == 0 && config.filter.id < 0 -> "Waiting for any matching frames"
         sampleCount == 0 -> "Waiting for frames matching ${config.filter.id.toString(16).uppercase()}"
         else -> "$sampleCount samples, bytes ${config.valueOffset}..${config.valueOffset + config.valueLength - 1}"
     }
@@ -959,13 +1043,9 @@ private fun buildScopeEmailText(
     littleEndian: Boolean,
     scaleText: String,
     valueOffsetAddText: String,
-    commentText: String,
     latest: ScopeSample?,
 ): String = buildString {
     appendLine("can-dog scope settings")
-    appendLine()
-    appendLine("Comment:")
-    appendLine(commentText.ifBlank { "-" })
     appendLine()
     appendLine("CAN ID: ${scopeIdText.ifBlank { "-" }}")
     appendLine(
